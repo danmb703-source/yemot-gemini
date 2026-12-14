@@ -16,7 +16,6 @@ SYSTEM_INSTRUCTION = (
     "כדי שהקראה קולית בטלפון תהיה ברורה ונוחה להאזנה."
 )
 
-READ_PARAMS = "no,voice,Yes,120,7,Hebrew"
 GEMINI_TIMEOUT_SECONDS = 75
 
 
@@ -117,16 +116,15 @@ async def yemot_webhook(request: Request):
 
     user_text = (params.get("user_text") or "").strip()
 
-    # כניסה ראשונה לשלוחה לפני שנשמע דיבור מהמתקשר
+    # כניסה ראשונה לשלוחה: השמעת פתיח דרך id_list_message לפני קלט דיבור
     if not user_text:
-        prompt = "שלום, כאן גמיני. במה אפשר לעזור?"
         return PlainTextResponse(
-            f"read=t-{prompt}=user_text,{READ_PARAMS}",
+            "id_list_message=t-שלום, כאן גמיני. במה אפשר לעזור?",
             status_code=200,
         )
 
     reply = await ask_gemini(call_id=call_id, user_text=user_text)
     return PlainTextResponse(
-        f"read=t-{reply}=user_text,{READ_PARAMS}",
+        f"read=t-{reply}=user_text,no,voice",
         status_code=200,
     )
