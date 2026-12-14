@@ -16,6 +16,8 @@ SYSTEM_INSTRUCTION = (
     "כדי שהקראה קולית בטלפון תהיה ברורה ונוחה להאזנה."
 )
 
+# פורמט תקני של פקודת read בימות המשיח: read=t-טקסט=שם_משתנה,פרמטרים
+READ_SUFFIX = "user_text,no,voice"
 GEMINI_TIMEOUT_SECONDS = 75
 
 
@@ -51,7 +53,6 @@ async def ask_gemini(call_id: str, user_text: str) -> str:
         )
     )
 
-    # שמירה על אורך היסטוריה סביר כדי לא להכביד על הזיכרון החינמי
     if len(history) > 12:
         history[:] = history[-12:]
 
@@ -106,8 +107,8 @@ async def yemot_webhook(request: Request):
         or "default_call"
     )
 
-    # ניקוי היסטוריה כאשר ימות המשיח מדווחת על ניתוק השיחה
-    if params.get("hangup") == "yes" or params.get("ApiHangupExtension"):
+    # טיפול בניתוק השיחה או יציאה מהשלוחה לפי פרמטרי ימות המשיח
+    if params.get("hangup") == "yes" or (params.get("ApiHangupExtension") or "").strip():
         sessions.pop(call_id, None)
         return PlainTextResponse("ok", status_code=200)
 
@@ -116,15 +117,16 @@ async def yemot_webhook(request: Request):
 
     user_text = (params.get("user_text") or "").strip()
 
-    # כניסה ראשונה לשלוחה: השמעת פתיח דרך id_list_message לפני קלט דיבור
+    # כניסה ראשונה לשלוחה: פתיח וקבלת קלט קולי בפקודת read אחת
     if not user_text:
+        greeting = "שלום כאן גמיני. במה אפשר לעזור?"
         return PlainTextResponse(
-            "id_list_message=t-שלום, כאן גמיני. במה אפשר לעזור?",
+            f"read=t-{greeting}={READ_SUFFIX}",
             status_code=200,
         )
 
     reply = await ask_gemini(call_id=call_id, user_text=user_text)
     return PlainTextResponse(
-        f"read=t-{reply}=user_text,no,voice",
+        f"read=t-{reply}={READ_SUFFIX}",
         status_code=200,
     )
