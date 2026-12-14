@@ -1,80 +1,132 @@
 import os
-import re
+import asyncio
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from google import genai
 from google.genai import types
 
-app = FastAPI(title="Yemot HaMashiach Gemini Voice Server")
+app = FastAPI(title="Yemot Gemini Voice Bot")
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+# שמירת היסטוריית שיחה לפי מזהה שיחה (ApiCallId)
+sessions: dict[str, list[types.Content]] = {}
 
-# זיכרון זמני לשיחות פעילות לפי מזהה שיחה (ApiCallId)
-conversations: dict[str, list[types.Content]] = {}
-
-SYSTEM_PROMPT = (
-    "אתה עוזר קולי בשיחת טלפון בעברית. "
-    "ענה בקצרה, בצורה טבעית וברורה להקראה. "
-    "אל תשתמש בכוכביות, מרקדאון, רשימות או סימנים מיוחדים."
+SYSTEM_INSTRUCTION = (
+    "אתה עוזר קולי חכם וברור בעברית עבור מערכת טלפון של ימות המשיח. "
+    "ענה תמיד בקצרה, בטבעיות ובפשטות, בלי סימני פיסוק מיוחדים, בלי כוכביות ובלי רשימות ארוכות, "
+    "כדי שהקראה קולית בטלפון תהיה ברורה ונוחה להאזנה."
 )
 
+READ_PARAMS = "no,voice,Yes,120,7,Hebrew"
+GEMINI_TIMEOUT_SECONDS = 75
 
-def clean_for_yemot(text: str) -> str:
-    """ניקוי תווים שעלולים לשבור את תחביר התשובה של ימות המשיח."""
-    text = re.sub(r"[*#_`~\[\]=&]", " ", text)
-    text = text.replace("\n", ". ").strip()
-    return text[:800]
+
+def get_gemini_client() -> genai.Client | None:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    return genai.Client(api_key=api_key)
 
 
 @app.get("/")
+@app.head("/")
+async def root():
+    return PlainTextResponse("ok", status_code=200)
+
+
 @app.get("/health")
-def health():
-    return {"status": "ok"}
+@app.head("/health")
+async def health():
+    return PlainTextResponse('{"status":"ok"}', media_type="application/json", status_code=200)
 
 
-@app.api_route("/yemot", methods=["GET", "POST"])
-async def yemot_handler(request: Request):
+async def ask_gemini(call_id: str, user_text: str) -> str:
+    client = get_gemini_client()
     if client is None:
-        return PlainTextResponse(
-            "id_list_message=t-חסר מפתח גמיני בהגדרות השרת"
-        )
+        return "חסר מפתח גמיני בהגדרות השלוחה"
 
-    params = dict(request.query_params)
-    call_id = params.get("ApiCallId", "default")
-    user_text = params.get("user_text", "").strip()
-
-    # כניסה ראשונה לשלוחה
-    if not user_text:
-        conversations[call_id] = []
-        return PlainTextResponse(
-            "read=t-שלום, כאן גמיני. במה אפשר לעזור?=user_text,no,voice"
-        )
-
-    history = conversations.setdefault(call_id, [])
+    history = sessions.setdefault(call_id, [])
     history.append(
-        types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=user_text)],
+        )
     )
 
-    try:
+    # שמירה על אורך היסטוריה סביר כדי לא להכביד על הזיכרון החינמי
+    if len(history) > 12:
+        history[:] = history[-12:]
+
+    def _call_model() -> str:
         response = client.models.generate_content(
             model="gemini-3.8-flash",
             contents=history,
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                max_output_tokens=250,
+                system_instruction=SYSTEM_INSTRUCTION,
+                temperature=0.7,
             ),
         )
-        reply = clean_for_yemot(response.text or "לא הצלחתי להבין, נסה שוב.")
+        return (response.text or "").strip()
+
+    try:
+        reply = await asyncio.wait_for(
+            asyncio.to_thread(_call_model),
+            timeout=GEMINI_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        return "המערכת נדרשה לזמן ארוך יותר מהרגיל להתעורר. אנא אמור שוב את שאלתך."
     except Exception:
-        reply = "אירעה שגיאה בחיבור לגמיני, נסה לשאול שוב."
+        return "אירעה תקלה זמנית בפנייה לבינה המלאכותית. אנא נסה שוב."
+
+    if not reply:
+        reply = "לא הצלחתי להבין. אנא אמור שוב."
 
     history.append(
-        types.Content(role="model", parts=[types.Part.from_text(text=reply)])
+        types.Content(
+            role="model",
+            parts=[types.Part.from_text(text=reply)],
+        )
+    )
+    return reply
+
+
+@app.api_route("/yemot", methods=["GET", "POST"])
+async def yemot_webhook(request: Request):
+    params = dict(request.query_params)
+    if request.method == "POST":
+        try:
+            form_data = await request.form()
+            for key, value in form_data.items():
+                params[str(key)] = str(value)
+        except Exception:
+            pass
+
+    call_id = (
+        params.get("ApiCallId")
+        or params.get("ApiYFCallId")
+        or params.get("ApiPhone")
+        or "default_call"
     )
 
-    # שמירה על היסטוריה קצרה כדי לחסוך בזיכרון ובתגובה מהירה
-    if len(history) > 20:
-        conversations[call_id] = history[-20:]
+    # ניקוי היסטוריה כאשר ימות המשיח מדווחת על ניתוק השיחה
+    if params.get("hangup") == "yes" or params.get("ApiHangupExtension"):
+        sessions.pop(call_id, None)
+        return PlainTextResponse("ok", status_code=200)
 
-    return PlainTextResponse(f"read=t-{reply}=user_text,no,voice")
+    if get_gemini_client() is None:
+        return PlainTextResponse("id_list_message=t-חסר מפתח גמיני בהגדרות השלוחה", status_code=200)
+
+    user_text = (params.get("user_text") or "").strip()
+
+    # כניסה ראשונה לשלוחה לפני שנשמע דיבור מהמתקשר
+    if not user_text:
+        prompt = "שלום, כאן גמיני. במה אפשר לעזור?"
+        return PlainTextResponse(
+            f"read=t-{prompt}=user_text,{READ_PARAMS}",
+            status_code=200,
+        )
+
+    reply = await ask_gemini(call_id=call_id, user_text=user_text)
+    return PlainTextResponse(
+        f"read=t-{reply}=user_text,{READ_PARAMS}",
+        status_code=200,
+    )
